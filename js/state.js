@@ -42,6 +42,8 @@ export const makePanel = (over = {}) => ({
   channelThickness: 1.5,   // visible width of the edge channel (in)
   x: 0, y: 0, z: 0, rotationY: 0, // ground position + elevation (in) + heading (deg)
   locked: false,
+  note: '',                // free-text note that follows the panel (3D bubble, plan, PDFs)
+  noteFor: 'internal',     // 'internal' (shop / install only) | 'client' (also on client PDFs)
   ...over,
 });
 
@@ -66,6 +68,8 @@ function normalize(p) {
   p.options = p.options || {};
   if (p.options.units == null) p.options.units = 'ftin';
   if (p.options.labelPos == null) p.options.labelPos = 'center';
+  if (!['off', 'hover', 'always'].includes(p.options.notes)) p.options.notes = 'hover';
+  if (!Array.isArray(p.options.pinnedSecs)) p.options.pinnedSecs = [];
   if (!p.area) p.area = { width: 0, depth: 0 };
   p.pricing = p.pricing || defaultPricing();
   // merge so new feature buckets (e.g. spigot) get a default while keeping edits
@@ -77,6 +81,8 @@ function normalize(p) {
   p.rails = Array.isArray(p.rails) ? p.rails.map((r) => ({ ...makeRail(), ...r })) : [];
   (p.panels || []).forEach((pn) => {
     if (pn.y == null) pn.y = 0;
+    if (pn.note == null) pn.note = '';
+    if (pn.noteFor !== 'client') pn.noteFor = 'internal';
     if (pn.widthTop == null) pn.widthTop = pn.width;
     if (pn.heightRight == null) pn.heightRight = pn.height;
     if (pn.baseRise == null) pn.baseRise = 0;
@@ -116,7 +122,7 @@ export function newProject(name = 'Untitled Design') {
     createdAt: Date.now(),
     updatedAt: Date.now(),
     defaults: { width: 36, height: 42, thickness: 0.5, glassType: 'clear' },
-    options: { showGrid: true, showLabels: true, camera: 'iso', snap: true, topRail: false, units: 'ftin', labelPos: 'center' },
+    options: { showGrid: true, showLabels: true, camera: 'iso', snap: true, topRail: false, units: 'ftin', labelPos: 'center', notes: 'hover', pinnedSecs: [] },
     area: { width: 0, depth: 0 }, // optional work-area footprint drawn on the ground (0 = off)
     panels: [], // blank canvas
     rails: [],  // handrails (two-point tubes)

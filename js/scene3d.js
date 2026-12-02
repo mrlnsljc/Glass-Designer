@@ -27,12 +27,14 @@ import { glassType } from './glassTypes.js';
 import { featureType } from './features.js';
 import { panelLabel, len, getUnitMode } from './pricing.js';
 import { BASE_H, panelCorners, panelDims, panelEndpoints } from './geometry.js';
+import { hasNote } from './notes.js';
 
 let renderer, labelRenderer, scene, world, container;
 let orbit, gizmo, perspCam, orthoCam, activeCam;
 let grid, areaGroup, railGroup;
 let mode = 'iso', tool = 'move', stampKind = 'hole', snap = true, showLabels = true, showGrid = true, labelPos = 'center';
 let needsRender = true, raf = 0;
+let notesMode = 'hover', hoverId = null; // panel notes: 'off' | 'hover' | 'always'
 let project = null;
 let selectCb = null, transformCb = null, stampCb = null, featureMoveCb = null, featureSelectCb = null;
 let railSelectCb = null, railCreateCb = null, railEndpointCb = null, railMoveCb = null, railHintCb = null;
@@ -134,6 +136,8 @@ export function init(el) {
   renderer.domElement.addEventListener('pointerdown', onDown, true); // capture: decide before OrbitControls
   window.addEventListener('pointermove', onMove);
   window.addEventListener('pointerup', onUp);
+  renderer.domElement.addEventListener('pointermove', onHover);
+  renderer.domElement.addEventListener('pointerleave', () => setHover(null));
   new ResizeObserver(resize).observe(el);
   loop();
 }
@@ -154,9 +158,10 @@ export function render(proj) {
   project = proj;
   showLabels = proj.options.showLabels; showGrid = proj.options.showGrid;
   labelPos = proj.options.labelPos || 'center';
+  notesMode = proj.options.notes || 'hover';
   snap = proj.options.snap;
   grid.visible = showGrid;
-  labelRenderer.domElement.style.display = showLabels ? '' : 'none';
+  applyLayerClasses();
 
   const seen = new Set();
   proj.panels.forEach((p, i) => {
@@ -416,7 +421,7 @@ export function cancelRailDraw() {
 
 const signature = (p, o, i) =>
   [p.width, p.height, p.thickness, p.widthTop, p.heightRight, p.baseRise, p.customShape, p.glassType,
-    p.poly, JSON.stringify(p.points), p.baseShoe, o.topRail, showLabels, labelPos, getUnitMode(), panelLabel(p, i), channelSig(p),
+    p.poly, JSON.stringify(p.points), p.baseShoe, o.topRail, labelPos, getUnitMode(), panelLabel(p, i), channelSig(p), p.note, p.noteFor, noteBelow(p, i),
     (p.features || []).map((f) => `${f.kind}:${f.x}:${f.y}:${f.d || ''}:${f.w || ''}:${f.h || ''}:${f.len || ''}:${f.base || ''}`).join(',')].join('|');
 
 function glassGeometry(p) {
@@ -468,13 +473,16 @@ function buildPanel(entry, p, i, o) {
     rail.position.y = y0 + d.hMax + 1; rail.castShadow = true; g.add(rail);
   }
 
-  if (showLabels) {
+  // Label chip — always built; the Labels toggle hides it with a CSS class so it
+  // can be off while notes stay on (and vice versa).
+  {
     const el = document.createElement('div');
     el.className = 'panel-chip';
     el.style.setProperty('--chip', '#' + tint.render.color.toString(16).padStart(6, '0'));
     const fcount = (p.features || []).length;
     const dims = p.customShape ? `${len(d.wBottom)}↔${len(d.wTop)} × ${len(d.hLeft)}↕${len(d.hRight)}` : `${len(d.wBottom)} × ${len(d.hLeft)}`;
-    el.innerHTML = `<b>${escapeHTML(panelLabel(p, i))}</b> ${dims}<span>${tint.short}${(p.y > 0) ? ' · ↑' + len(p.y) : ''}${fcount ? ' · ' + fcount + '◳' : ''}${p.locked ? ' · 🔒' : ''}</span>`;
+    const noteIco = hasNote(p) ? ' · <svg class="chip-note" viewBox="0 0 12 12" aria-label="has note"><path d="M2 2.5h8v5.5H5.2L2.5 10V8H2z"/></svg>' : '';
+    el.innerHTML = `<b>${escapeHTML(panelLabel(p, i))}</b> ${dims}<span>${tint.short}${(p.y > 0) ? ' · ↑' + len(p.y) : ''}${fcount ? ' · ' + fcount + '◳' : ''}${p.locked ? ' · locked' : ''}${noteIco}</span>`;
     const chip = new CSS2DObject(el);
     const chipY = labelPos === 'top' ? y0 + d.hMax + 3
       : labelPos === 'bottom' ? y0 + d.vMin + 2
@@ -482,7 +490,50 @@ function buildPanel(entry, p, i, o) {
     chip.position.set(0, chipY, (p.thickness || 0.5) / 2 + 0.2);
     g.add(chip); entry.chip = chip;
   }
+
+  // Note bubble — sits just above the panel's top edge (above the chip when the
+  // chip is on top). Visibility is CSS: off / on hover+selected / always.
+  // Every other noted panel puts its note BELOW the glass, so neighbours' notes
+  // don't stack on top of each other in "always" / screenshot mode.
+  entry.noteEl = null;
+  entry.noteBelow = noteBelow(p, i);
+  entry.noteY = entry.noteBelow
+    ? y0 + d.vMin - (labelPos === 'bottom' ? 5 : 1.5)
+    : y0 + d.hMax + (labelPos === 'top' ? 8 : 1.5);
+  if (hasNote(p)) {
+    const wrap = document.createElement('div');
+    wrap.className = 'note-anchor' + (entry.noteBelow ? ' note-anchor--below' : '');
+    const forClient = p.noteFor === 'client';
+    wrap.innerHTML = `<div class="note-bubble${forClient ? ' note-bubble--client' : ''}"><div class="note-h"><b>${escapeHTML(panelLabel(p, i))}</b><span class="note-tag">${forClient ? 'Client' : 'Internal'}</span></div>${escapeHTML(p.note.trim()).replace(/\n/g, '<br>')}</div>`;
+    const obj = new CSS2DObject(wrap);
+    obj.position.set(0, entry.noteY, 0);
+    g.add(obj); entry.noteEl = wrap;
+    wrap.classList.toggle('show', p.id === hoverId || selectedIds.includes(p.id));
+  }
 }
+
+// ---- notes + label layer visibility ----------------------------------------
+const noteBelow = (p, i) => hasNote(p) && !!project && project.panels.slice(0, i).filter(hasNote).length % 2 === 1;
+function applyLayerClasses() {
+  const el = labelRenderer.domElement;
+  el.style.display = '';
+  el.classList.toggle('labels-off', !showLabels);
+  el.classList.remove('notes-off', 'notes-hover', 'notes-always');
+  el.classList.add('notes-' + notesMode);
+}
+// In hover mode a note shows for the hovered panel and any selected panel.
+function refreshNotes() {
+  for (const [pid, e] of entries) e.noteEl?.classList.toggle('show', pid === hoverId || selectedIds.includes(pid));
+  needsRender = true;
+}
+function setHover(id) { if (id === hoverId) return; hoverId = id; refreshNotes(); }
+function onHover(e) {
+  if (notesMode !== 'hover' || e.buttons) return;
+  setNDC(e); raycaster.setFromCamera(ptr, activeCam);
+  const h = raycastGlass();
+  setHover(h ? h.object.userData.panelId : null);
+}
+export function setNotesMode(m) { notesMode = m; applyLayerClasses(); refreshNotes(); }
 
 const featFill = new THREE.MeshBasicMaterial({ color: 0x334155, transparent: true, opacity: 0.4, side: THREE.DoubleSide });
 const featInk = new THREE.MeshBasicMaterial({ color: 0x1f2937, transparent: true, opacity: 0.92, side: THREE.DoubleSide });
@@ -591,6 +642,7 @@ export function select(ids) {
 }
 
 function refreshSelection() {
+  refreshNotes();
   for (const [pid, e] of entries) {
     if (e.edges) e.edges.material = selectedIds.includes(pid) ? selEdgeMat : e.normalEdgeMat;
   }
@@ -879,7 +931,7 @@ export function setSnap(on) {
   gizmo.setTranslationSnap(on ? 1 : null);
   gizmo.setRotationSnap(on ? 15 * D2R : null);
 }
-export function setLabels(on) { showLabels = on; labelRenderer.domElement.style.display = on ? '' : 'none'; needsRender = true; }
+export function setLabels(on) { showLabels = on; applyLayerClasses(); needsRender = true; }
 export function setGrid(on) { showGrid = on; if (grid) grid.visible = on; needsRender = true; }
 
 function recomputeContentBox() {
@@ -921,17 +973,21 @@ export function fit() {
 // ---------------------------------------------------------------------------
 //  Export
 // ---------------------------------------------------------------------------
-export function snapshot({ scale = 2.5, clean = true, dims = true } = {}) {
+export function snapshot({ scale = 2.5, clean = true, dims = true, notes = true } = {}) {
   const gv = grid.visible, sv = gizmo.visible;
   if (clean) { grid.visible = false; gizmo.visible = false; labelRenderer.domElement.style.display = 'none'; }
   const tempDims = dims ? addDimLabels() : [];
+  // "Always" notes mode = screenshot mode: bake the note bubbles into the image
+  // (the HTML bubbles on screen aren't part of the WebGL canvas).
+  const tempNotes = (notes && notesMode === 'always') ? addNoteSprites() : [];
   renderer.setPixelRatio(scale);
   renderer.render(scene, activeCam);
   const url = renderer.domElement.toDataURL('image/png');
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   tempDims.forEach((m) => { m.geometry.dispose(); m.material.map?.dispose(); m.material.dispose(); m.parent?.remove(m); });
+  tempNotes.forEach((s) => { s.material.map?.dispose(); s.material.dispose(); s.parent?.remove(s); }); // sprite geometry is shared — keep it
   grid.visible = gv; gizmo.visible = sv;
-  labelRenderer.domElement.style.display = showLabels ? '' : 'none';
+  applyLayerClasses();
   resize();
   return url;
 }
@@ -968,6 +1024,71 @@ function addDimLabels() {
   }
   return out;
 }
+// Note bubbles as camera-facing sprites (for image export). Anchored bottom-centre
+// just above each panel's top edge, mirroring the on-screen HTML bubbles.
+function addNoteSprites() {
+  const out = [];
+  if (!project) return out;
+  project.panels.forEach((p, i) => {
+    const e = entries.get(p.id);
+    if (!e || !hasNote(p)) return;
+    // text line height scales with the glass so notes read like the on-screen bubbles
+    const lineIn = Math.max(4.5, Math.min(8, panelDims(p).hMax * 0.12));
+    const s = makeNoteSprite(panelLabel(p, i), p.note.trim(), p.noteFor === 'client', lineIn);
+    if (e.noteBelow) s.center.set(0.5, 1); // hang down from below the glass
+    s.position.set(0, e.noteY ?? 0, 0);
+    e.group.add(s); out.push(s);
+  });
+  return out;
+}
+function wrapLines(ctx, text, maxW) {
+  const lines = [];
+  for (const para of String(text).split('\n')) {
+    let cur = '';
+    for (const word of para.split(/\s+/)) {
+      const t = cur ? cur + ' ' + word : word;
+      if (cur && ctx.measureText(t).width > maxW) { lines.push(cur); cur = word; } else cur = t;
+    }
+    lines.push(cur);
+  }
+  return lines;
+}
+function makeNoteSprite(code, text, forClient, lineIn = 5) {
+  const fs = 30, lh = 40, pad = 20, bar = 8, maxW = 520;
+  const c = document.createElement('canvas');
+  let ctx = c.getContext('2d');
+  ctx.font = `500 ${fs}px Arial, sans-serif`;
+  const lines = wrapLines(ctx, text, maxW);
+  const head = `${code}  ·  ${forClient ? 'CLIENT' : 'INTERNAL'}`;
+  const bodyW = Math.max(...lines.map((l) => ctx.measureText(l).width));
+  ctx.font = `700 ${fs * 0.78}px Arial, sans-serif`;
+  const headW = ctx.measureText(head).width;
+  c.width = Math.ceil(Math.max(bodyW, headW) + pad * 2 + bar);
+  c.height = Math.ceil(pad * 2 + lh * 0.9 + lines.length * lh);
+  ctx = c.getContext('2d');
+  const w = c.width, h = c.height, r = 14;
+  ctx.beginPath();
+  ctx.moveTo(r, 0); ctx.arcTo(w, 0, w, h, r); ctx.arcTo(w, h, 0, h, r); ctx.arcTo(0, h, 0, 0, r); ctx.arcTo(0, 0, w, 0, r); ctx.closePath();
+  ctx.fillStyle = 'rgba(255,255,255,0.97)'; ctx.fill();
+  ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(15,23,42,0.22)'; ctx.stroke();
+  ctx.save(); ctx.clip();
+  ctx.fillStyle = forClient ? '#2563eb' : '#d97706'; ctx.fillRect(0, 0, bar, h);
+  ctx.restore();
+  ctx.textBaseline = 'top'; ctx.textAlign = 'left';
+  ctx.font = `700 ${fs * 0.78}px Arial, sans-serif`; ctx.fillStyle = '#64748b';
+  ctx.fillText(head, bar + pad, pad);
+  ctx.font = `500 ${fs}px Arial, sans-serif`; ctx.fillStyle = '#0f172a';
+  lines.forEach((l, k) => ctx.fillText(l, bar + pad, pad + lh * 0.9 + k * lh));
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
+  sp.renderOrder = 1000;
+  sp.center.set(0.5, 0);                 // grow upward from the panel's top edge
+  const worldH = (h / lh) * lineIn;      // world inches per text line
+  sp.scale.set(worldH * (w / h), worldH, 1);
+  return sp;
+}
+
 const disposeDims = (arr) => arr.forEach((m) => { m.geometry.dispose(); m.material.map?.dispose(); m.material.dispose(); m.parent?.remove(m); });
 
 // One face-on PNG per panel (the PDF booklet): each panel alone, framed full-size.

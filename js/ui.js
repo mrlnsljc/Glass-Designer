@@ -8,16 +8,42 @@ import { FEATURE_TYPES, FEATURE_ORDER, featureType, HANDLE_SIZES } from './featu
 import { allLibraries, libraryName } from './hardware.js';
 import { panelDims, railLength } from './geometry.js';
 import { quote, money, panelCost, panelLabel, featureFromCorner, len } from './pricing.js';
+import { hasNote } from './notes.js';
 
-export function controlsHTML(project, selectedId, selectedRailId) {
-  return [
-    jobSection(project),
-    panelsSection(project, selectedId),
-    railsSection(project, selectedRailId),
-    hardwareSection(project),
-    pricingSection(project),
-    optionsSection(project),
-  ].join('');
+// ---- icons (inline SVG, inherit currentColor) -------------------------------
+const ICONS = {
+  lock: '<rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5 7V5a3 3 0 0 1 6 0v2"/>',
+  unlock: '<rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5 7V5a3 3 0 0 1 5.8-1"/>',
+  copy: '<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5v-2a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/>',
+  x: '<path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>',
+  rail: '<path d="M2 6h12M5 6v5M11 6v5"/>',
+  spigot: '<path d="M2 13h12M4 13V8M8 13V7M12 13V8"/>',
+  hole: '<circle cx="8" cy="8" r="4"/>',
+  plus: '<path d="M8 3.5v9M3.5 8h9"/>',
+  pin: '<path d="M6 2.5h4M7 2.5v3.3L4.5 8.8h7L9 5.8V2.5M8 8.8v4.7"/>',
+  note: '<path d="M3 3h10v7H7.2L4.5 12.5V10H3z"/>',
+  draw: '<path d="M3 13l1-3.5L10.5 3l2.5 2.5L6.5 12z"/>',
+  poly: '<path d="M8 2l5.5 4-2 6.5h-7l-2-6.5z"/>',
+};
+export const icon = (n) => `<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n] || ''}</svg>`;
+
+// Sidebar sections in their natural order; pinned ones are lifted to the top.
+export const SECTION_ORDER = ['job', 'panels', 'rails', 'hardware', 'pricing', 'options'];
+let UI = null; // { open:Set, pinned:Set } from app.js — read by section()
+
+export function controlsHTML(project, selectedId, selectedRailId, ui = null) {
+  UI = ui;
+  const built = {
+    job: jobSection(project),
+    panels: panelsSection(project, selectedId),
+    rails: railsSection(project, selectedRailId),
+    hardware: hardwareSection(project),
+    pricing: pricingSection(project),
+    options: optionsSection(project),
+  };
+  const pinned = (ui && ui.pinned) || new Set();
+  const order = [...SECTION_ORDER.filter((id) => pinned.has(id)), ...SECTION_ORDER.filter((id) => !pinned.has(id))];
+  return order.map((id) => built[id]).join('');
 }
 
 // ---- job + client ----------------------------------------------------------
@@ -40,10 +66,10 @@ function jobSection(p) {
 function panelsSection(p, selectedId) {
   const add = `
     <div class="add-bar">
-      <button class="btn btn--primary btn--sm" data-act="addPanel">＋ Panel</button>
+      <button class="btn btn--primary btn--sm" data-act="addPanel">${icon('plus')}Panel</button>
       <button class="btn btn--sm" data-act="addRun" title="Three panels in a straight run">Inline run</button>
       <button class="btn btn--sm" data-act="addCorner" title="Two panels at 90° (shower / deck corner)">90° corner</button>
-      ${p.panels.length ? `<button class="btn btn--sm" data-act="addSpigotsAll" title="Add 3 spigots (6&quot; from each end + centre) to every panel that has none yet">⊥ 3 Spigots · all</button>` : ''}
+      ${p.panels.length ? `<button class="btn btn--sm" data-act="addSpigotsAll" title="Add 3 spigots (6&quot; from each end + centre) to every panel that has none yet">${icon('spigot')}3 Spigots · all</button>` : ''}
     </div>`;
   const list = p.panels.length
     ? p.panels.map((pn, i) => panelCard(p, pn, i, selectedId)).join('')
@@ -55,12 +81,12 @@ function panelsSection(p, selectedId) {
 function railsSection(p, selectedRailId) {
   const rails = p.rails || [];
   const add = `<div class="add-bar">
-      <button class="btn btn--primary btn--sm" data-act="drawRail" title="Click two points in the 3D view to draw a handrail">✎ Draw handrail</button>
-      ${(p.panels || []).length ? `<button class="btn btn--sm" data-act="railAllPanels" title="Lay a handrail on every panel that doesn't have one yet">⎯ Rail all panels</button>` : ''}
+      <button class="btn btn--primary btn--sm" data-act="drawRail" title="Click two points in the 3D view to draw a handrail">${icon('draw')}Draw handrail</button>
+      ${(p.panels || []).length ? `<button class="btn btn--sm" data-act="railAllPanels" title="Lay a handrail on every panel that doesn't have one yet">${icon('rail')}Rail all panels</button>` : ''}
     </div>`;
   const list = rails.length
     ? `<div class="rail-list">${rails.map((r, i) => railCard(r, i, selectedRailId)).join('')}</div>`
-    : `<p class="empty-hint">No handrails yet. Fastest way: open a panel and hit <b>⎯ Rail</b> (or <b>Rail all panels</b> above) to drop a rail right on the glass. For a wall-side or free-standing rail, use <b>Draw handrail</b> and click a start + end point — it snaps onto nearby glass, or stands free at 42″ on open floor. Add <b>Brackets</b> on any rail to show how it mounts.</p>`;
+    : `<p class="empty-hint">No handrails yet. Fastest way: open a panel and hit <b>Rail</b> (or <b>Rail all panels</b> above) to drop a rail right on the glass. For a wall-side or free-standing rail, use <b>Draw handrail</b> and click a start + end point — it snaps onto nearby glass, or stands free at 42″ on open floor. Add <b>Brackets</b> on any rail to show how it mounts.</p>`;
   return section('rails', `Handrails${rails.length ? ` <span class="count">${rails.length}</span>` : ''}`, add + list, false);
 }
 
@@ -72,7 +98,7 @@ function railCard(r, i, selectedRailId) {
     <div class="pc-head">
       <span class="pcode" style="--c:#fde68a">R${i + 1}</span>
       <span class="rail-meta">${len(Math.hypot(r.bx - r.ax, r.bz - r.az))} run · ${ft.toFixed(2)} ft</span>
-      <button class="icon-btn" tabindex="-1" data-act="removeRail" ${dn} title="Delete">✕</button>
+      <button class="icon-btn" tabindex="-1" data-act="removeRail" ${dn} title="Delete">${icon('x')}</button>
     </div>
     <div class="pc-dims">
       ${field('rail.height', round(r.height), r.id, 'Top H', 'in', 0, 0.5, 'rail')}
@@ -120,7 +146,7 @@ function panelCard(p, pn, i, selectedId) {
         <span class="poly-meta">⬡ ${pn.points.length} pts · ${len(d.wMax)} × ${len(d.hMax)}</span>
       </div>
       <div class="pc-shape">
-        <button class="btn btn--xs" data-act="editPoly" ${dn}>⬡ Edit polygon…</button>
+        <button class="btn btn--xs" data-act="editPoly" ${dn}>${icon('poly')}Edit polygon…</button>
         <button class="btn btn--xs" data-act="clearPoly" ${dn}>Reset to rectangle</button>
       </div>`
     : `<div class="pc-dims">
@@ -136,7 +162,7 @@ function panelCard(p, pn, i, selectedId) {
       <p class="feats-hint">Stair panel: keep W↓=W↑ and H←=H→, then set <b>Rise</b> to how much the right side climbs across the panel (negative = down to the right).</p>` : ''}
       <div class="pc-shape">
         <label class="chk chk--sm"><input type="checkbox" data-field="panel.customShape" data-panel="${pn.id}" ${pn.customShape ? 'checked' : ''}> Tapered / stair shape</label>
-        <button class="btn btn--xs" data-act="editPoly" ${dn} title="Draw any outline (e.g. an angled or stepped panel)">⬡ Custom polygon…</button>
+        <button class="btn btn--xs" data-act="editPoly" ${dn} title="Draw any outline (e.g. an angled or stepped panel)">${icon('poly')}Custom polygon…</button>
       </div>`;
   const channels = pn.poly ? '' : `<div class="pc-channels">
       <span class="ch-lbl">Channels</span>
@@ -147,9 +173,10 @@ function panelCard(p, pn, i, selectedId) {
     <div class="pc-head">
       <span class="pcode" style="--c:${GLASS_TYPES[pn.glassType]?.swatch}">${esc(panelLabel(pn, i))}</span>
       <input class="pname" data-field="panel.name" ${dn} value="${attr(pn.name)}" placeholder="Label (optional)">
-      <button class="icon-btn ${pn.locked ? 'on' : ''}" tabindex="-1" data-act="toggleLock" ${dn} title="${pn.locked ? 'Unlock' : 'Lock'} position">${pn.locked ? '🔒' : '🔓'}</button>
-      <button class="icon-btn" tabindex="-1" data-act="dupPanel" ${dn} title="Duplicate">⧉</button>
-      <button class="icon-btn" tabindex="-1" data-act="removePanel" ${dn} title="Delete">✕</button>
+      ${hasNote(pn) ? `<span class="pc-notedot" title="Has a note">${icon('note')}</span>` : ''}
+      <button class="icon-btn ${pn.locked ? 'on' : ''}" tabindex="-1" data-act="toggleLock" ${dn} title="${pn.locked ? 'Unlock' : 'Lock'} position">${icon(pn.locked ? 'lock' : 'unlock')}</button>
+      <button class="icon-btn" tabindex="-1" data-act="dupPanel" ${dn} title="Duplicate">${icon('copy')}</button>
+      <button class="icon-btn" tabindex="-1" data-act="removePanel" ${dn} title="Delete">${icon('x')}</button>
     </div>
     <div class="pc-glass">
       <select class="gsel" data-field="panel.glassType" ${dn}>
@@ -168,7 +195,24 @@ function panelCard(p, pn, i, selectedId) {
     <div class="pc-channels">
       <label class="ch-tog ${pn.baseShoe ? 'on' : ''}" title="Bottom mounting shoe (raises the glass)"><input type="checkbox" tabindex="-1" data-baseshoe data-panel="${pn.id}" ${pn.baseShoe ? 'checked' : ''}>Base shoe</label>
     </div>
+    ${noteBlock(pn)}
     ${featuresBlock(pn)}
+  </div>`;
+}
+
+// Per-panel note + who it's for. Internal = shop sheet only; Client = also on client PDFs.
+function noteBlock(pn) {
+  const dn = `data-panel="${pn.id}"`;
+  const forClient = pn.noteFor === 'client';
+  return `<div class="pc-note">
+    <div class="note-row">
+      <span class="ch-lbl">${icon('note')}Note</span>
+      <div class="mini-seg" role="group" aria-label="Who sees this note">
+        <button class="${forClient ? '' : 'on'}" tabindex="-1" data-act="noteFor" data-for="internal" ${dn} title="Shop sheet only — never printed on client PDFs">Internal</button>
+        <button class="${forClient ? 'on' : ''}" tabindex="-1" data-act="noteFor" data-for="client" ${dn} title="Also printed on the client quote / design PDFs">Client</button>
+      </div>
+    </div>
+    <textarea class="note-input" rows="2" data-field="panel.note" ${dn} placeholder="Add a note for this panel…">${esc(pn.note)}</textarea>
   </div>`;
 }
 
@@ -183,9 +227,9 @@ function featuresBlock(pn) {
     <div class="feats-head">
       <span>Holes &amp; cut-outs${pn.features?.length ? ` · ${pn.features.length}` : ''}</span>
       <span class="feats-actions">
-        <button class="btn btn--xs" data-act="railThisPanel" data-panel="${pn.id}" title="Lay a handrail across this panel's top edge, at the right height">⎯ Rail</button>
-        <button class="btn btn--xs" data-act="addSpigots3" data-panel="${pn.id}" title="Add 3 spigots: 6&quot; in from each end + one dead-centre">＋ 3 Spigots</button>
-        <button class="btn btn--xs" data-act="addFeatureCenter" data-kind="hole" data-panel="${pn.id}" title="Add a hole at center">＋ Hole</button>
+        <button class="btn btn--xs" data-act="railThisPanel" data-panel="${pn.id}" title="Lay a handrail across this panel's top edge, at the right height">${icon('rail')}Rail</button>
+        <button class="btn btn--xs" data-act="addSpigots3" data-panel="${pn.id}" title="Add 3 spigots: 6&quot; in from each end + one dead-centre">${icon('spigot')}3 Spigots</button>
+        <button class="btn btn--xs" data-act="addFeatureCenter" data-kind="hole" data-panel="${pn.id}" title="Add a hole at center">${icon('hole')}Hole</button>
       </span>
     </div>
     ${list || `<p class="feats-hint">Use the <b>Stamp</b> tool above the 3D view to place these on the panel.</p>`}
@@ -212,8 +256,8 @@ function featureRow(pn, f) {
     ${fnum('feat.fromLeft', round(c.fromLeft), dn, 'L', 0, round(d.wBottom))}
     ${fnum('feat.fromBottom', round(c.fromBottom), dn, 'B', 0, round(d.hMax))}
     ${size}
-    <button class="icon-btn" tabindex="-1" data-act="dupFeature" ${dn} title="Duplicate">⧉</button>
-    <button class="icon-btn" tabindex="-1" data-act="removeFeature" ${dn} title="Remove">✕</button>
+    <button class="icon-btn" tabindex="-1" data-act="dupFeature" ${dn} title="Duplicate">${icon('copy')}</button>
+    <button class="icon-btn" tabindex="-1" data-act="removeFeature" ${dn} title="Remove">${icon('x')}</button>
   </div>`;
 }
 
@@ -238,7 +282,7 @@ function hardwareSection(p) {
   return section('hardware', `Hardware${p.hardware?.length ? ` <span class="count">${p.hardware.length}</span>` : ''}`, `
     <div class="hw-pick">
       <select data-hw="pick">${options}</select>
-      <button class="btn btn--sm" data-act="addHardware">＋ Add</button>
+      <button class="btn btn--sm" data-act="addHardware">${icon('plus')}Add</button>
     </div>
     <div class="hw-list">${lines}</div>
     <details class="hw-custom"><summary>New item → My Hardware</summary>
@@ -260,7 +304,7 @@ function hwLine(l) {
     <label class="fnum"><span>×</span><input class="num" type="number" min="0" step="1" data-hwfield="qty" ${dn} value="${l.qty ?? 1}"></label>
     <label class="fnum"><span>$</span><input class="num" type="number" min="0" step="0.5" data-hwfield="price" ${dn} value="${l.price ?? 0}"></label>
     <span class="hw-total">${money((l.qty || 0) * (l.price || 0))}</span>
-    <button class="icon-btn" tabindex="-1" data-act="removeHardware" ${dn} title="Remove">✕</button>
+    <button class="icon-btn" tabindex="-1" data-act="removeHardware" ${dn} title="Remove">${icon('x')}</button>
   </div>`;
 }
 
@@ -309,6 +353,12 @@ function optionsSection(p) {
         <option value="top" ${o.labelPos === 'top' ? 'selected' : ''}>Above panel (top)</option>
         <option value="bottom" ${o.labelPos === 'bottom' ? 'selected' : ''}>Below panel (bottom)</option>
       </select></label>
+    <label class="fld"><span>Panel notes (3D view)</span>
+      <select data-opt-notes>
+        <option value="hover" ${(o.notes || 'hover') === 'hover' ? 'selected' : ''}>On hover / when selected</option>
+        <option value="always" ${o.notes === 'always' ? 'selected' : ''}>Always shown (for screenshots &amp; PNG)</option>
+        <option value="off" ${o.notes === 'off' ? 'selected' : ''}>Hidden</option>
+      </select></label>
     <div class="sub-label">Work area on the floor (0 = off)</div>
     <div class="grid2">
       <label class="fld"><span>Width</span><span class="suffix"><input class="num" type="number" min="0" step="1" value="${a.width || 0}" data-field="area.width">in</span></label>
@@ -336,8 +386,10 @@ export function totalsHTML(project) {
 
 // ---- helpers ---------------------------------------------------------------
 function section(id, title, body, open) {
-  return `<details class="sec" data-sec="${id}" ${open ? 'open' : ''}>
-    <summary>${title}</summary>
+  const pinned = !!(UI && UI.pinned && UI.pinned.has(id));
+  const isOpen = pinned || (UI && UI.open ? UI.open.has(id) : open);
+  return `<details class="sec ${pinned ? 'sec--pinned' : ''}" data-sec="${id}" ${isOpen ? 'open' : ''}>
+    <summary><span class="sec-t">${title}</span><button class="sec-pin ${pinned ? 'on' : ''}" type="button" data-pin="${id}" aria-pressed="${pinned}" title="${pinned ? 'Unpin group' : 'Pin group — stays open at the top'}">${icon('pin')}</button></summary>
     <div class="sec-body">${body}</div>
   </details>`;
 }

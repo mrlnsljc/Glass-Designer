@@ -11,7 +11,7 @@
 import * as store from './state.js';
 import { state, emit } from './state.js';
 import * as scene from './scene3d.js';
-import { controlsHTML, totalsHTML } from './ui.js';
+import { controlsHTML, totalsHTML, icon, SECTION_ORDER } from './ui.js';
 import { planSVG } from './planView.js';
 import { quote, money, panelCost, setUnitMode } from './pricing.js';
 import { makeFeature, featureType } from './features.js';
@@ -24,6 +24,14 @@ import * as cloud from './cloud.js';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 let stageEl, controlsEl, totalsEl, planEl;
+
+// Sidebar UI prefs (per device): which groups are expanded + whether the sidebar
+// is collapsed to its icon rail. Pinned groups live on the project (options.pinnedSecs).
+const LS_OPEN = 'gd.openSecs.v1', LS_SIDE = 'gd.sideCollapsed.v1';
+const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode */ } };
+const uiState = { open: new Set(lsGet(LS_OPEN, ['panels'])) };
+const uiOpts = () => ({ open: uiState.open, pinned: new Set(state.project.options.pinnedSecs || []) });
 
 function boot() {
   store.init();
@@ -41,7 +49,7 @@ function boot() {
   scene.onRailMove(onSceneRailMove);
   scene.onRailHint((t) => setHint(t == null ? HINTS.rail : t));
 
-  wireHeader(); wireViewTools(); wireControls(); wireAccount(); wireUndoRedo();
+  wireHeader(); wireViewTools(); wireControls(); wireAccount(); wireUndoRedo(); wireSidebar();
 
   renderAll();
   scene.setCamera(state.project.options.camera || 'iso');
@@ -119,7 +127,7 @@ function wireUndoRedo() {
 function renderAll() { renderControls(); renderScene({ fit: false }); renderHeader(); }
 
 function renderControls() {
-  controlsEl.innerHTML = controlsHTML(state.project, state.selectedPanelId, state.selectedRailId);
+  controlsEl.innerHTML = controlsHTML(state.project, state.selectedPanelId, state.selectedRailId, uiOpts());
   (state.selectedPanelIds || []).forEach((id) => cardFor(id)?.classList.add('panel-card--sel'));
   renderTotals(); renderPlan();
 }
@@ -132,11 +140,19 @@ function renderScene({ fit = false } = {}) {
   renderPlan();
 }
 function renderTotals() { totalsEl.innerHTML = totalsHTML(state.project); }
-function renderPlan() { if (planEl) planEl.innerHTML = planSVG(state.project, { selectedId: state.selectedPanelId, width: 260 }); }
+function renderPlan() {
+  if (!planEl) return;
+  const notes = state.project.options.notes === 'off' ? 'none' : 'all';
+  planEl.innerHTML = planSVG(state.project, { selectedId: state.selectedPanelId, width: 260, notes });
+}
 function renderHeader() {
   $('#title').textContent = state.project.name || 'Untitled Design';
-  $('#btnCam').textContent = (state.project.options.camera === '3d') ? '3D' : 'Iso';
+  const cam = state.project.options.camera === '3d' ? '3d' : 'iso';
+  $$('#camSeg [data-cam]').forEach((b) => b.classList.toggle('on', b.dataset.cam === cam));
   $('#btnLabels').classList.toggle('on', !!state.project.options.showLabels);
+  const nm = state.project.options.notes || 'hover';
+  $('#btnNotes').classList.toggle('on', nm !== 'off');
+  $('#notesState').textContent = NOTE_MODE_LABEL[nm];
   $('#vtSnap').classList.toggle('on', !!state.project.options.snap);
 }
 
@@ -175,6 +191,11 @@ function onControlInput(e) {
   if (f === 'area.width' || f === 'area.depth') { state.project.area[f.split('.')[1]] = Math.max(0, num(el.value, 0)); emit(); renderScene(); return; }
 
   if (f === 'panel.name') { store.updatePanel(el.dataset.panel, { name: el.value }); renderScene(); return; }
+  if (f === 'panel.note') {
+    store.updatePanel(el.dataset.panel, { note: el.value });
+    renderScene(); refreshNoteDot(el.dataset.panel);
+    return;
+  }
 
   if (['panel.width', 'panel.height', 'panel.widthTop', 'panel.heightRight', 'panel.baseRise'].includes(f)) {
     store.updatePanel(el.dataset.panel, { [f.split('.')[1]]: num(el.value, 12) });
@@ -211,6 +232,7 @@ function onControlInput(e) {
 
 function onControlChange(e) {
   const el = e.target;
+  if (el.dataset.optNotes !== undefined) { setNotesMode(el.value); return; }
   if (el.dataset.railfield) {
     store.updateRail(el.dataset.rail, { [el.dataset.railfield]: el.value });
     // bracketStyle toggles which extra fields show (e.g. wall side) → rebuild the card
@@ -272,6 +294,9 @@ function onControlChange(e) {
 }
 
 function onControlClick(e) {
+  // Pin button lives inside a <summary>: cancel the click so it doesn't also fold the group.
+  const pinBtn = e.target.closest('[data-pin]');
+  if (pinBtn) { e.preventDefault(); togglePin(pinBtn.dataset.pin); return; }
   const btn = e.target.closest('[data-act]'); if (!btn) return;
   const act = btn.dataset.act, id = btn.dataset.panel, railId = btn.dataset.rail;
   switch (act) {
@@ -329,6 +354,11 @@ function onControlClick(e) {
     case 'clearPoly':
       store.updatePanel(id, { poly: false, points: null });
       renderControls(); renderScene();
+      break;
+    case 'noteFor':
+      store.updatePanel(id, { noteFor: btn.dataset.for === 'client' ? 'client' : 'internal' });
+      btn.parentElement.querySelectorAll('[data-for]').forEach((b) => b.classList.toggle('on', b === btn));
+      renderScene();
       break;
     case 'drawRail': setTool('rail'); break;
     case 'railThisPanel': railThisPanel(id); break;
@@ -537,6 +567,58 @@ function refreshAllPanelCosts() {
   renderTotals();
 }
 const cardFor = (id) => controlsEl.querySelector(`.panel-card[data-panel="${id}"]`);
+
+// ---- panel notes -----------------------------------------------------------
+const NOTE_MODE_LABEL = { hover: 'Hover', always: 'Always', off: 'Off' };
+function setNotesMode(m) {
+  state.project.options.notes = m; emit();
+  scene.setNotesMode(m); renderHeader(); renderPlan();
+  const sel = controlsEl.querySelector('[data-opt-notes]'); if (sel) sel.value = m;
+}
+// Keep the little note marker in the card header in step while typing.
+function refreshNoteDot(panelId) {
+  const head = cardFor(panelId)?.querySelector('.pc-head'); if (!head) return;
+  const has = !!(store.findPanel(panelId)?.note || '').trim();
+  const dot = head.querySelector('.pc-notedot');
+  if (has && !dot) head.querySelector('[data-act="toggleLock"]')?.insertAdjacentHTML('beforebegin', `<span class="pc-notedot" title="Has a note">${icon('note')}</span>`);
+  if (!has && dot) dot.remove();
+}
+
+// ---- sidebar: pinned groups + collapse to icon rail -----------------------
+function togglePin(id) {
+  const o = state.project.options;
+  const set = new Set(o.pinnedSecs || []);
+  if (set.has(id)) set.delete(id); else { set.add(id); uiState.open.add(id); lsSet(LS_OPEN, [...uiState.open]); }
+  o.pinnedSecs = SECTION_ORDER.filter((s) => set.has(s));
+  emit(); renderControls();
+}
+function setSideCollapsed(on) {
+  document.body.classList.toggle('side-collapsed', on);
+  lsSet(LS_SIDE, on);
+}
+function wireSidebar() {
+  setSideCollapsed(!!lsGet(LS_SIDE, false));
+  $('#btnSide').addEventListener('click', () => setSideCollapsed(true));
+  $('.side-rail').addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    setSideCollapsed(false);
+    const sec = b.dataset.railSec;
+    if (sec) {
+      uiState.open.add(sec); lsSet(LS_OPEN, [...uiState.open]);
+      renderControls();
+      controlsEl.querySelector(`[data-sec="${sec}"]`)?.scrollIntoView({ block: 'start' });
+    }
+  });
+  // Remember which groups are open across re-renders (pinned ones can't be folded).
+  controlsEl.addEventListener('toggle', (e) => {
+    const d = e.target;
+    if (!d.matches || !d.matches('details.sec')) return;
+    const id = d.dataset.sec;
+    if (!d.open && (state.project.options.pinnedSecs || []).includes(id)) { d.open = true; return; }
+    if (d.open) uiState.open.add(id); else uiState.open.delete(id);
+    lsSet(LS_OPEN, [...uiState.open]);
+  }, true);
+}
 function refreshHwLineTotal(id) {
   const l = (state.project.hardware || []).find((x) => x.id === id); if (!l) return;
   const row = controlsEl.querySelector(`.hw-line[data-hw-line="${id}"]`);
@@ -547,9 +629,16 @@ function refreshHwLineTotal(id) {
 //  Header / view tools / file IO
 // ---------------------------------------------------------------------------
 function wireHeader() {
-  $('#btnCam').addEventListener('click', () => {
-    const next = state.project.options.camera === '3d' ? 'iso' : '3d';
+  $('#camSeg').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-cam]'); if (!b) return;
+    const next = b.dataset.cam;
+    if ((state.project.options.camera || 'iso') === next) return;
     state.project.options.camera = next; emit(); scene.setCamera(next); renderHeader();
+  });
+  $('#btnNotes').addEventListener('click', () => {
+    const order = ['hover', 'always', 'off'];
+    const cur = state.project.options.notes || 'hover';
+    setNotesMode(order[(order.indexOf(cur) + 1) % order.length]);
   });
   $('#btnLabels').addEventListener('click', () => {
     state.project.options.showLabels = !state.project.options.showLabels; emit();
@@ -685,8 +774,11 @@ function handleMenu(cmd) {
     case 'open': openProjectsModal(); break;
     case 'png': downloadImage(scene.snapshot({ scale: 2.5 }), state.project, 'png'); break;
     case 'jpeg': downloadImage(scene.snapshot({ scale: 2.5 }), state.project, 'jpeg'); break;
-    case 'print': printReport(state.project, scene.snapshot({ scale: 2 }), { pricing: true, panelImages: scene.snapshotPanels({ scale: 2 }) }); break;
-    case 'print-nopricing': printReport(state.project, scene.snapshot({ scale: 2 }), { pricing: false, panelImages: scene.snapshotPanels({ scale: 2 }) }); break;
+    // PDFs never bake on-screen note bubbles into the render — notes print in the
+    // PDF's own notes list, filtered by audience (client PDFs: client notes only).
+    case 'print': printReport(state.project, scene.snapshot({ scale: 2, notes: false }), { pricing: true, panelImages: scene.snapshotPanels({ scale: 2 }) }); break;
+    case 'print-nopricing': printReport(state.project, scene.snapshot({ scale: 2, notes: false }), { pricing: false, panelImages: scene.snapshotPanels({ scale: 2 }) }); break;
+    case 'print-shop': printReport(state.project, scene.snapshot({ scale: 2, notes: false }), { pricing: false, audience: 'internal', panelImages: scene.snapshotPanels({ scale: 2 }) }); break;
     case 'backup': {
       const blob = new Blob([store.exportJSON()], { type: 'application/json' });
       const a = document.createElement('a'); a.href = URL.createObjectURL(blob);

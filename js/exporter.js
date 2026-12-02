@@ -12,6 +12,7 @@ import { glassType } from './glassTypes.js';
 import { libraryName } from './hardware.js';
 import { planSVG } from './planView.js';
 import { panelDims } from './geometry.js';
+import { panelNotes } from './notes.js';
 
 const stamp = () => new Date().toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 const safe = (s) => (s || '').replace(/[^\w.-]+/g, '_').replace(/^_+|_+$/g, '') || 'design';
@@ -36,15 +37,24 @@ function triggerDownload(url, filename) {
   document.body.appendChild(a); a.click(); a.remove();
 }
 
-export function printReport(project, renderDataURL, { pricing = true, panelImages = [] } = {}) {
+// audience: 'client' (quote / design-only — client notes only) | 'internal' (shop
+// sheet — every note, tagged Internal / Client so nothing gets forwarded by mistake).
+export function printReport(project, renderDataURL, { pricing = true, panelImages = [], audience = 'client' } = {}) {
   const q = quote(project);
   const c = project.client || {};
+  const internal = audience === 'internal';
+  const kind = internal ? 'Shop Sheet' : pricing ? 'Quote' : 'Design';
+  const notes = panelNotes(project, internal ? 'all' : 'client');
+  const noteOf = new Map(notes.map((n) => [n.panel.id, n]));
+  const noteTag = (n) => internal ? ` <span class="ntag ${n.forClient ? 'ntag--client' : ''}">${n.forClient ? 'Client' : 'Internal'}</span>` : '';
+  const noteText = (t) => esc(t).replace(/\n/g, '<br>');
   const dimOf = (p) => p.poly ? `${len(panelDims(p).wMax)} ⬡` : p.customShape ? `${len(p.width)}↔${len(p.widthTop ?? p.width)}` : len(p.width);
   const htOf = (p) => p.poly ? len(panelDims(p).hMax) : p.customShape ? `${len(p.height)}↕${len(p.heightRight ?? p.height)}` : len(p.height);
   const rows = q.rows.map((r) => {
     const gt = glassType(r.panel.glassType);
+    const n = noteOf.get(r.panel.id);
     return `<tr>
-      <td class="c">${esc(r.code)}</td>
+      <td class="c">${esc(r.code)}${n ? `<sup class="fn">${n.n}</sup>` : ''}</td>
       <td class="c">${dimOf(r.panel)}</td>
       <td class="c">${htOf(r.panel)}</td>
       <td class="c">${(r.panel.thickness || 0.5)}"</td>
@@ -76,7 +86,7 @@ export function printReport(project, renderDataURL, { pricing = true, panelImage
         ${c.address ? `<tr><td>Address</td><td>${esc(c.address)}</td></tr>` : ''}
       </table>`;
   const head = (subtitle, withClient) => `<div class="head">
-      <div><h1>${esc(project.name)}</h1><div class="muted">Glass ${pricing ? 'Quote' : 'Design'} · ${stamp()} · ${subtitle}</div></div>
+      <div><h1>${esc(project.name)}</h1><div class="muted">Glass ${kind} · ${stamp()} · ${subtitle}</div></div>
       ${withClient ? clientTable : ''}
     </div>`;
 
@@ -84,12 +94,16 @@ export function printReport(project, renderDataURL, { pricing = true, panelImage
   const renderSheet = renderDataURL
     ? `<section class="sheet">${head('3D view', true)}<div class="frame"><img src="${renderDataURL}" alt="3D render"></div></section>`
     : '';
-  const planSheet = `<section class="sheet">${head('Top-down plan', !renderDataURL)}<div class="frame">${planSVG(project, { interactive: false, width: 760 })}</div></section>`;
+  const planSheet = `<section class="sheet">${head('Top-down plan', !renderDataURL)}<div class="frame">${planSVG(project, { interactive: false, width: 760, notes: internal ? 'all' : 'client' })}</div></section>`;
 
   // One full page per panel — a "booklet" you can flip through on the job.
-  const panelSheets = (panelImages || []).map((pi) =>
-    `<section class="sheet">${head('Panel ' + esc(pi.label), false)}<div class="frame frame--panel"><img src="${pi.url}" alt="${esc(pi.label)}"></div></section>`
-  ).join('');
+  const panelSheets = (panelImages || []).map((pi) => {
+    const n = noteOf.get(pi.id);
+    return `<section class="sheet">${head('Panel ' + esc(pi.label), false)}<div class="frame frame--panel ${n ? 'frame--withnote' : ''}"><img src="${pi.url}" alt="${esc(pi.label)}"></div>
+      ${n ? `<div class="notebox"><div class="notebox-h">Note${noteTag(n)}</div><div>${noteText(n.text)}</div></div>` : ''}</section>`;
+  }).join('');
+  const notesList = notes.length ? `<h2>Panel notes</h2>
+      <ol class="notes">${notes.map((n) => `<li value="${n.n}"><b>${esc(n.code)}</b>${noteTag(n)} — ${noteText(n.text)}</li>`).join('')}</ol>` : '';
   const scheduleSheet = `<section class="sheet">
       ${head('Panel schedule', false)}
       <table class="cut">
@@ -99,6 +113,7 @@ export function printReport(project, renderDataURL, { pricing = true, panelImage
         </tr></thead>
         <tbody>${rows}</tbody>
       </table>
+      ${notesList}
       ${railRows ? `<h2>Handrails</h2>
       <table class="cut">
         <thead><tr><th class="c">#</th><th class="c">Run</th><th class="c">Length</th><th class="c">Top height</th><th>Profile</th>${pricing ? '<th class="r">Total</th>' : ''}</tr></thead>
@@ -125,7 +140,7 @@ export function printReport(project, renderDataURL, { pricing = true, panelImage
     </section>`;
 
   const html = `<!doctype html><html><head><meta charset="utf-8">
-  <title>${esc(project.name)} — ${pricing ? 'Quote' : 'Design'}</title>
+  <title>${esc(project.name)} — ${kind}</title>
   <style>
     *{box-sizing:border-box}
     html,body{margin:0;background:#fff}
@@ -149,6 +164,14 @@ export function printReport(project, renderDataURL, { pricing = true, panelImage
     .plan-panel{stroke-width:5;stroke-linecap:round}.plan-code{fill:#374151;font-size:11px;font-weight:600}
     .plan-rail{stroke:#d97706;stroke-width:2.5;stroke-dasharray:5 4;stroke-linecap:round}
     .plan-empty{fill:#94a3b8;font-size:12px}
+    .plan-note circle{fill:#0f172a}.plan-note text{fill:#fff;font-size:9px;font-weight:700}
+    sup.fn{font-size:9px;font-weight:700;margin-left:2px;color:#1d4ed8}
+    ol.notes{margin:6px 0 0;padding-left:22px}ol.notes li{margin:3px 0;font-size:12px}
+    .ntag{display:inline-block;font-size:9.5px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;padding:1px 5px;border-radius:4px;background:#fef3c7;color:#92400e;margin-left:4px;vertical-align:1px}
+    .ntag--client{background:#e0edff;color:#1d4ed8}
+    .frame--withnote img{max-height:7.2in}
+    .notebox{margin-top:10px;border:1px solid #d1d5db;border-left:4px solid #1d4ed8;border-radius:6px;padding:8px 12px;font-size:13px;page-break-inside:avoid}
+    .notebox-h{font-weight:700;font-size:12px;margin-bottom:3px;color:#374151}
     @media print{.sheet{padding:12mm}}
   </style></head><body>
     ${renderSheet}
