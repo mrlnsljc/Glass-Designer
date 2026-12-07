@@ -26,13 +26,14 @@ import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer
 import { glassType } from './glassTypes.js';
 import { featureType } from './features.js';
 import { panelLabel, len, getUnitMode } from './pricing.js';
-import { BASE_H, panelCorners, panelDims, panelEndpoints } from './geometry.js';
+import { BASE_H, panelCorners, panelDims, panelEndpoints, spigotY, bottomEdgeY } from './geometry.js';
 import { hasNote } from './notes.js';
 
 let renderer, labelRenderer, scene, world, container;
 let orbit, gizmo, perspCam, orthoCam, activeCam;
 let grid, areaGroup, railGroup;
 let mode = 'iso', tool = 'move', stampKind = 'hole', snap = true, showLabels = true, showGrid = true, labelPos = 'center';
+const GRID_FT = 200; // floor grid: 200 ft × 200 ft
 let needsRender = true, raf = 0;
 let notesMode = 'hover', hoverId = null; // panel notes: 'off' | 'hover' | 'always'
 let project = null;
@@ -93,7 +94,7 @@ export function init(el) {
   fill.position.set(-160, 120, -120);
   scene.add(fill);
 
-  grid = new THREE.GridHelper(480, 40, 0x9aa7b6, 0xc2cdd8);
+  grid = new THREE.GridHelper(GRID_FT * 12, GRID_FT, 0x9aa7b6, 0xc2cdd8); // 1 ft squares
   grid.material.transparent = true; grid.material.opacity = 0.5; grid.position.y = 0.02;
   scene.add(grid);
   areaGroup = new THREE.Group();
@@ -548,11 +549,12 @@ function addFeatures(g, p, y0) {
     const t = featureType(f.kind);
     const ink = featInk;
     const mark = new THREE.Group();
-    // Spigots stand on the DECK (local y=0): base plate on the floor, post rising up
-    // to grip the glass — which itself floats at y0. All other features hang off the
+    // Spigots stand on the DECK: base plate on the floor (or along the stair slope,
+    // following the glass's bottom edge), post rising up to grip the glass — which
+    // itself floats y0 above it. All other features hang off the
     // glass face at y0 + f.y.
     const isSpigot = t.shape === 'spigot';
-    const markY = isSpigot ? (f.h || t.h) / 2 : y0 + f.y;
+    const markY = isSpigot ? spigotY(p, f.x, f.h || t.h) : y0 + f.y;
     mark.position.set(f.x, markY, 0);
     mark.userData = { featureId: f.id, panelId: p.id, y0 };
     let hitGeo;
@@ -797,7 +799,11 @@ function onMove(e) {
   let x = clamp(local.x + drag.offX, -d.wMax / 2 + 0.5, d.wMax / 2 - 0.5);
   let y = clamp(local.y + drag.offY, 0.5, d.hMax - 0.5);
   if (snap) { x = Math.round(x * 4) / 4; y = Math.round(y * 4) / 4; }
-  drag.mark.position.set(x, drag.y0 + y, drag.mark.position.z);
+  // Spigots only slide sideways: their height is set by the glass's bottom edge.
+  const feat = panel && (panel.features || []).find((f) => f.id === drag.featureId);
+  const isSpigot = feat && feat.kind === 'spigot';
+  if (isSpigot) y = spigotY(panel, x, feat.h || featureType('spigot').h);
+  drag.mark.position.set(x, isSpigot ? y : drag.y0 + y, drag.mark.position.z);
   if (featureMoveCb) featureMoveCb(drag.panelId, drag.featureId, { x: round(x), y: round(y) }, false);
   needsRender = true;
 }
@@ -854,8 +860,8 @@ function onUp(e) {
       let x = clamp(local.x, -dd.wMax / 2 + 0.5, dd.wMax / 2 - 0.5);
       let y = clamp(local.y, 0.5, dd.hMax - 0.5);
       const st = featureType(stampKind);
-      if (st.snapBottom) y = (st.h || 6) / 2; // spigots line up along the bottom edge
       if (snap) { x = Math.round(x * 4) / 4; y = Math.round(y * 4) / 4; }
+      if (st.snapBottom && panel) y = spigotY(panel, x, st.h || 6); // line up along the bottom edge (sloped on stairs)
       stampCb(glass.userData.panelId, stampKind, round(x), round(y));
     }
     return;
@@ -992,6 +998,22 @@ export function snapshot({ scale = 2.5, clean = true, dims = true, notes = true 
   return url;
 }
 
+// Stair / angled panels: sit the bottom-width label on the glass, just above the
+// sloped bottom edge and clear of any spigot behind it. Flat bases are left alone.
+function liftBottomLabel(m, p, th) {
+  const hw = m.geometry.parameters.width / 2;
+  const edge = [-1, -0.75, -0.5, -0.25, 0, 0.25, 0.5, 0.75, 1].map((t) => bottomEdgeY(p, t * hw));
+  if (edge.every((y) => Math.abs(y) < 0.01)) return;
+  const glassY = entries.get(p.id)?.glass?.position.y || 0; // base shoe / spigot reveal
+  let clear = glassY + Math.max(...edge);
+  for (const f of (p.features || [])) {
+    if (f.kind !== 'spigot') continue;
+    const st = featureType('spigot'), w = f.w || st.w, h = f.h || st.h;
+    if (Math.abs(f.x) < hw + w / 2) clear = Math.max(clear, bottomEdgeY(p, f.x) + h);
+  }
+  m.position.y = clear + th * 0.5 + 1;
+}
+
 // Bake raw dimension numbers onto one panel's glass; returns the temp meshes.
 function addPanelDims(group, p) {
   const out = [];
@@ -1007,6 +1029,7 @@ function addPanelDims(group, p) {
   };
   // Bottom width + left height always. Tapered panels also label top width + right height.
   add(len(d.wBottom), 0, y0 + th * 1.1, false);
+  liftBottomLabel(out[0], p, th);
   add(len(d.hLeft), -d.wBottom / 2 + th * 1.1, y0 + d.hLeft / 2, true);
   if (p.customShape) {
     const topMidY = y0 + (d.hLeft + d.baseRise + d.hRight) / 2;

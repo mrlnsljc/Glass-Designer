@@ -15,7 +15,7 @@ import { controlsHTML, totalsHTML, icon, SECTION_ORDER } from './ui.js';
 import { planSVG } from './planView.js';
 import { quote, money, panelCost, setUnitMode } from './pricing.js';
 import { makeFeature, featureType } from './features.js';
-import { panelDims, panelEndpoints } from './geometry.js';
+import { panelDims, panelEndpoints, spigotY } from './geometry.js';
 import { allLibraries, saveCustomItem } from './hardware.js';
 import { downloadImage, printReport } from './exporter.js';
 import { openPolyEditor } from './polyEditor.js';
@@ -456,12 +456,13 @@ function selectRail(railId) {
 }
 const railCardFor = (id) => controlsEl.querySelector(`.panel-card[data-rail="${id}"]`);
 
-// Two spigots 6" in from each end + one dead-centre, all snapped to the bottom edge.
+// Two spigots 6" in from each end + one dead-centre, all following the bottom edge
+// (which slopes on stair panels).
 function addSpigotTriple(panelId) {
   const p = store.findPanel(panelId); if (!p) return;
   const w = panelDims(p).wBottom;
-  const y = (featureType('spigot').h || 6) / 2; // bottom-snapped height
-  [-w / 2 + 6, 0, w / 2 - 6].forEach((x) => store.addFeature(panelId, makeFeature('spigot', round(x), y)));
+  const h = featureType('spigot').h || 6;
+  [-w / 2 + 6, 0, w / 2 - 6].forEach((x) => store.addFeature(panelId, makeFeature('spigot', round(x), round(spigotY(p, x, h)))));
 }
 function addThreeSpigots(panelId) {
   addSpigotTriple(panelId);

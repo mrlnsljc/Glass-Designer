@@ -58,6 +58,30 @@ export function panelCorners(p) {
   ];
 }
 
+/** Height of the glass's BOTTOM edge (local y, up) at horizontal offset x from the
+    panel centre. 0 for a flat base; climbs with baseRise on stair panels; follows
+    the lowest outline edge on freeform polygons. */
+export function bottomEdgeY(p, x) {
+  const c = panelCorners(p);
+  const xs = c.map((q) => q[0]);
+  const px = Math.max(Math.min(...xs), Math.min(Math.max(...xs), x));
+  if (!isPoly(p)) {                         // quad: straight line BL → BR
+    const [[x1, y1], [x2, y2]] = c;
+    const t = Math.max(0, Math.min(1, (px - x1) / ((x2 - x1) || 1)));
+    return y1 + t * (y2 - y1);
+  }
+  let low = Infinity;
+  for (let i = 0; i < c.length; i++) {
+    const [x1, y1] = c[i], [x2, y2] = c[(i + 1) % c.length];
+    if (px < Math.min(x1, x2) || px > Math.max(x1, x2)) continue;
+    low = Math.min(low, x1 === x2 ? Math.min(y1, y2) : y1 + ((px - x1) / (x2 - x1)) * (y2 - y1));
+  }
+  return Number.isFinite(low) ? low : 0;
+}
+
+/** Centre height of a spigot of height h standing under the glass edge at x. */
+export const spigotY = (p, x, h) => bottomEdgeY(p, x) + h / 2;
+
 /** Glass area of the (possibly tapered) panel, in square inches. */
 export function panelArea(p) {
   const c = panelCorners(p);

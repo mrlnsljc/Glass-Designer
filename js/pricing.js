@@ -7,7 +7,7 @@
    ============================================================================= */
 
 import { featureType } from './features.js';
-import { panelArea, railLength } from './geometry.js';
+import { panelArea, railLength, spigotY } from './geometry.js';
 
 export const sqft = (wIn, hIn) => (wIn * hIn) / 144;
 export const areaSqft = (panel) => panelArea(panel) / 144; // real (possibly tapered) area
@@ -105,5 +105,7 @@ const gcd = (a, b) => (b ? gcd(b, a % b) : a);
 /** Feature position from the panel's bottom-left corner (fabrication): x from
     centre + half the bottom width; y is already measured up from the base. */
 export function featureFromCorner(panel, feat) {
-  return { fromLeft: panel.width / 2 + feat.x, fromBottom: feat.y };
+  // a spigot's height always comes from the glass's bottom edge (sloped on stair panels)
+  const y = feat.kind === 'spigot' ? spigotY(panel, feat.x, feat.h || featureType('spigot').h) : feat.y;
+  return { fromLeft: panel.width / 2 + feat.x, fromBottom: y };
 }
